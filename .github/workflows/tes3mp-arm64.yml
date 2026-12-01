@@ -1,0 +1,58 @@
+name: TES3MP 0.8.1 Android ARM64
+on:
+  push:
+    branches: [android-arm64-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build gdb binutils gawk python-is-python3 unzip patch pkg-config
+          sdkmanager 'platforms;android-29' 'build-tools;29.0.3' 'build-tools;35.0.0'
+      - name: Build ARM64 native libraries
+        working-directory: buildscripts
+        run: |
+          sed -i 's/^LDFLAGS=""$/LDFLAGS="-Wl,-z,max-page-size=16384"/' build.sh
+          bash build.sh --arch arm64
+          test -s ../app/src/main/jniLibs/arm64-v8a/libtes3mp.so
+      - name: Build signed debug APK
+        run: |
+          bash gradlew --no-daemon assembleMainlineDebug
+      - name: Check APK and record checksum
+        run: |
+          set -euo pipefail
+          apk=$(find app/build/outputs/apk/mainline/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist native-check
+          cp "$apk" dist/tes3mp-0.8.1-arm64.apk
+          "$tools/apksigner" verify --verbose --print-certs dist/tes3mp-0.8.1-arm64.apk | tee dist/signature.txt
+          "$tools/aapt" dump badging dist/tes3mp-0.8.1-arm64.apk | tee dist/apk-metadata.txt
+          grep -Fx "native-code: 'arm64-v8a'" dist/apk-metadata.txt
+          unzip -q dist/tes3mp-0.8.1-arm64.apk 'lib/arm64-v8a/*.so' -d native-check
+          test -s native-check/lib/arm64-v8a/libtes3mp.so
+          {
+            "$tools/zipalign" -c -P 16 4 dist/tes3mp-0.8.1-arm64.apk
+            for lib in native-check/lib/arm64-v8a/*.so; do
+              printf '\n%s\n' "$lib"
+              readelf -h "$lib" | grep AArch64
+              readelf -lW "$lib" | gawk '$1 == "LOAD" {print; if (strtonum($NF) < 16384) bad=1} END {exit bad}' || { cat dist/page-alignment.txt >&2; exit 1; }
+            done
+          } > dist/page-alignment.txt 2>&1
+          (cd dist && sha256sum tes3mp-0.8.1-arm64.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tes3mp-0.8.1-arm64
+          path: dist/
+          if-no-files-found: error
