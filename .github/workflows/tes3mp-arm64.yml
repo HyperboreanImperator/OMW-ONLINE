@@ -1,0 +1,69 @@
+name: TES3MP 0.8.1 Android ARM64
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'android-arm64-build')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build gdb binutils gawk gettext-base python-is-python3 unzip patch pkg-config
+          sdk_root="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          sdkmanager_bin=$(find "$sdk_root/cmdline-tools" -path '*/bin/sdkmanager' -print -quit 2>/dev/null || true)
+          if [ -z "$sdkmanager_bin" ]; then
+            curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/cmdline-tools.zip"
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/android-cli"
+            sdkmanager_bin="$RUNNER_TEMP/android-cli/cmdline-tools/bin/sdkmanager"
+          fi
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$sdkmanager_bin" --sdk_root="$sdk_root" --licenses < <(yes) > /dev/null
+          "$sdkmanager_bin" --sdk_root="$sdk_root" 'platforms;android-29' 'build-tools;29.0.3' 'build-tools;35.0.0'
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+      - name: Build ARM64 native libraries
+        working-directory: buildscripts
+        run: |
+          sed -i 's/^LDFLAGS=""$/LDFLAGS="-Wl,-z,max-page-size=16384"/' build.sh
+          bash build.sh --arch arm64
+          test -s ../app/src/main/jniLibs/arm64-v8a/libtes3mp.so
+      - name: Build signed debug APK
+        run: |
+          bash gradlew --no-daemon assembleMainlineDebug
+      - name: Check APK and record checksum
+        run: |
+          set -euo pipefail
+          apk=$(find app/build/outputs/apk/mainline/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p dist native-check
+          cp "$apk" dist/tes3mp-0.8.1-arm64.apk
+          "$tools/apksigner" verify --verbose --print-certs dist/tes3mp-0.8.1-arm64.apk | tee dist/signature.txt
+          "$tools/aapt" dump badging dist/tes3mp-0.8.1-arm64.apk | tee dist/apk-metadata.txt
+          grep -Fx "native-code: 'arm64-v8a'" dist/apk-metadata.txt
+          unzip -q dist/tes3mp-0.8.1-arm64.apk 'lib/arm64-v8a/*.so' -d native-check
+          test -s native-check/lib/arm64-v8a/libtes3mp.so
+          {
+            "$tools/zipalign" -c -P 16 4 dist/tes3mp-0.8.1-arm64.apk
+            for lib in native-check/lib/arm64-v8a/*.so; do
+              printf '\n%s\n' "$lib"
+              readelf -h "$lib" | grep AArch64
+              readelf -lW "$lib" | gawk '$1 == "LOAD" {print; if (strtonum($NF) < 16384) bad=1} END {exit bad}' || { cat dist/page-alignment.txt >&2; exit 1; }
+            done
+          } > dist/page-alignment.txt 2>&1
+          (cd dist && sha256sum tes3mp-0.8.1-arm64.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tes3mp-0.8.1-arm64
+          path: dist/
+          if-no-files-found: error
