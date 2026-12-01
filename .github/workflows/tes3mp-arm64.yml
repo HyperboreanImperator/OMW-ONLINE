@@ -1,12 +1,13 @@
 name: TES3MP 0.8.1 Android ARM64
 on:
-  push:
-    branches: [android-arm64-build]
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   arm64:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'android-arm64-build')
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
